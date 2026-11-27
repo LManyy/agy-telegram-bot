@@ -1,4 +1,4 @@
-"""agy-telegram Phase 2 (--project stream-json / /new <会话名> / 交互式选会话) 单元测试。"""
+"""agy-telegram-bot Phase 2 (--project stream-json / /new <会话名> / 交互式选会话) 单元测试。"""
 
 from __future__ import annotations
 
@@ -595,8 +595,8 @@ for raw in sys.stdin:
         self.assertIsNone(res)
         all_texts = "\n".join(client.messages.values())
         self.assertIn("看看这张图", all_texts)
-        self.assertIn(".agy-telegram-uploads", all_texts)
-        uploads = list((self.proj_dir / ".agy-telegram-uploads").glob("*big_phot*.jpg"))
+        self.assertIn(".agy-telegram-bot-uploads", all_texts)
+        uploads = list((self.proj_dir / ".agy-telegram-bot-uploads").glob("*big_phot*.jpg"))
         self.assertEqual(len(uploads), 1)
 
     def test_document_attachment_and_model_usage_commands(self) -> None:
@@ -634,7 +634,7 @@ for raw in sys.stdin:
         self.assertIsNone(res_doc)
         all_texts = "\n".join(client.messages.values())
         self.assertIn("总结文档", all_texts)
-        doc_uploads = list((self.proj_dir / ".agy-telegram-uploads").glob("*_report.md"))
+        doc_uploads = list((self.proj_dir / ".agy-telegram-bot-uploads").glob("*_report.md"))
         self.assertEqual(len(doc_uploads), 1)
 
         r_model = self.router.handle_update(
@@ -745,7 +745,7 @@ for raw in sys.stdin:
         ), self.assertLogs("agy_telegram.bot", level="WARNING"):
             self.router.handle_update({"message": {"voice": {"file_id": "voice123"}, "chat": {"id": -10099},
                 "from": {"id": 1001}, "message_thread_id": 10}}, client=client, spawn_worker=lambda fn: fn())
-        self.assertIn(".agy-telegram-uploads", str(stt.call_args.args[0]))
+        self.assertIn(".agy-telegram-bot-uploads", str(stt.call_args.args[0]))
         text = "\n".join(client.messages.values())
         self.assertIn("识别结果", text)
         self.assertIn("收到[proj-1]: 画一只猫", text)

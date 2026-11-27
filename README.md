@@ -1,6 +1,6 @@
-# agy-telegram
+# agy-telegram-bot
 
-Antigravity CLI（`agy`）的独立 Telegram Bot 桥接子项目。通过 `agy acp` 常驻协议将本地项目、会话与工作流安全映射到 Telegram 群组 Topics 与控制面板，同时支持多模态交互、实时进度追踪、并发旁路提问与受控文件传输。
+Antigravity CLI（`agy`）的 Telegram Bot 桥接服务。通过 `agy acp` 常驻协议将本地项目、会话与工作流安全映射到 Telegram 群组 Topics 与控制面板，同时支持多模态交互、实时进度追踪、并发旁路提问与受控文件传输。
 
 ---
 
@@ -20,55 +20,46 @@ Antigravity CLI（`agy`）的独立 Telegram Bot 桥接子项目。通过 `agy a
 
 ## 部署指南
 
-### 方式一：通过主仓库 `install.sh` 一键部署（推荐）
-
-在仓库根目录执行安装脚本并附带 `--with-telegram` 参数，会自动安装依赖并注册 `systemd --user` 托管服务：
-
-```bash
-cd /work/Projects/agy-cli
-./install.sh --with-telegram   # 或通过 AGY_TELEGRAM_DIR 指定同级目录
-```
-
-### 方式二：手动配置与 `systemd --user` 托管
+### 方式一：手动配置与 `systemd --user` 托管（推荐）
 
 1. **创建 Bot**：在 Telegram 中向 `@BotFather` 发送 `/newbot` 获取 `botToken`；建议新建私有群并开启 **Topics**，将 Bot 拉入群并设为管理员（授予「删除消息」权限以启用自动清理）。
-2. **安装依赖**（Python >= 3.11）：
+2. **克隆并安装依赖**（Python >= 3.11）：
    ```bash
-   cd /work/Projects/agy-telegram
+   git clone <your-repo-url> agy-telegram-bot
+   cd agy-telegram-bot
    pip install -e .
    ```
 3. **准备配置文件**：
    ```bash
-   mkdir -p ~/.config/agy-telegram
-   cp /work/Projects/agy-telegram/config.example.json ~/.config/agy-telegram/config.json
-   chmod 600 ~/.config/agy-telegram/config.json
+   mkdir -p ~/.config/agy-telegram-bot
+   cp config.example.json ~/.config/agy-telegram-bot/config.json
+   chmod 600 ~/.config/agy-telegram-bot/config.json
    ```
    > 本地开发目录中的 `config.json` 已被 `.gitignore` 忽略，切勿提交包含 `botToken` 的真实配置。
-4. **配置 `systemd --user` 服务**（模板见 `deploy/agy-telegram.service`）：
+4. **配置 `systemd --user` 服务**（模板见 `deploy/agy-telegram-bot.service`，以下命令请在项目根目录执行）：
    ```bash
    mkdir -p ~/.config/systemd/user
-   sed -e "s|__REPO_DIR__|/work/Projects/agy-cli|g" \
+   sed -e "s|__BOT_DIR__|$(pwd)|g" \
        -e "s|__PYTHON_BIN__|$(which python3)|g" \
-       /work/Projects/agy-telegram/deploy/agy-telegram.service \
-       > ~/.config/systemd/user/agy-telegram.service
+       deploy/agy-telegram-bot.service \
+       > ~/.config/systemd/user/agy-telegram-bot.service
    systemctl --user daemon-reload
-   systemctl --user enable --now agy-telegram.service
+   systemctl --user enable --now agy-telegram-bot.service
    ```
 5. **常用运维命令**：
    ```bash
-   systemctl --user status agy-telegram.service       # 查看运行状态
-   systemctl --user restart agy-telegram.service      # 重启服务（服务模板已带 --replace 平滑接管锁）
-   journalctl --user -u agy-telegram.service -f       # 实时查看服务日志
+   systemctl --user status agy-telegram-bot.service       # 查看运行状态
+   systemctl --user restart agy-telegram-bot.service      # 重启服务（服务模板已带 --replace 平滑接管锁）
+   journalctl --user -u agy-telegram-bot.service -f       # 实时查看服务日志
    ```
 
-### 方式三：前台手动启动（调试）
+### 方式二：前台手动启动（调试）
 
 ```bash
-cd /work/Projects/agy-telegram
 PYTHONPATH=src python3 -B -m agy_telegram --replace
 ```
 
-可通过环境变量 `AGY_TG_CONFIG` 指定自定义配置文件路径（默认读取 `~/.config/agy-telegram/config.json`）。
+可通过环境变量 `AGY_TG_CONFIG` 指定自定义配置文件路径（默认读取 `~/.config/agy-telegram-bot/config.json`）。
 
 ---
 
@@ -78,14 +69,14 @@ PYTHONPATH=src python3 -B -m agy_telegram --replace
 {
   "botToken": "YOUR_TELEGRAM_BOT_TOKEN",
   "allowUserIds": [123456789],
-  "allowedChatIds": [-1005968583346],
-  "commandOnlyChatIds": ["-1005968583346:0", "-1005968583346:1"],
-  "projectRoots": ["/work/Projects", "/vault/Projects"],
-  "stateFile": "~/.config/agy-telegram/topics.json",
-  "autoDeleteFile": "~/.config/agy-telegram/auto_delete.json",
+  "allowedChatIds": [-1001234567890],
+  "commandOnlyChatIds": ["-1001234567890:0", "-1001234567890:1"],
+  "projectRoots": ["~/Projects"],
+  "stateFile": "~/.config/agy-telegram-bot/topics.json",
+  "autoDeleteFile": "~/.config/agy-telegram-bot/auto_delete.json",
   "autoDeleteChats": {
-    "-1005968583346:0": 600,
-    "-1005968583346:1": 600
+    "-1001234567890:0": 600,
+    "-1001234567890:1": 600
   },
   "commandAutoDeleteSeconds": 600,
   "pollTimeoutSeconds": 30
@@ -96,12 +87,12 @@ PYTHONPATH=src python3 -B -m agy_telegram --replace
 | :--- | :--- | :--- |
 | `botToken` | `string` | Telegram Bot Token（必填） |
 | `allowUserIds` | `int[]` / `string[]` | 允许操作 Bot 的 Telegram `user_id` 白名单；为空时所有用户仅允许调用 `/whoami` |
-| `allowedChatIds` | `int[]` | 允许访问 Bot 的群组/会话 `chat_id` 白名单。**强烈建议填写目标群组 ID**（如 `[-1005968583346]`），留空则允许白名单用户私聊或从任意群访问 |
+| `allowedChatIds` | `int[]` | 允许访问 Bot 的群组/会话 `chat_id` 白名单。**强烈建议填写目标群组 ID**（如 `[-1001234567890]`），留空则允许白名单用户私聊或从任意群访问 |
 | `commandOnlyChatIds` | `string[]` | 仅命令交互范围，支持整群 `"<chat_id>"` 或指定 Topic `"<chat_id>:<topic_id>"`（例如限制主群频道 `:0`/`:1` 仅查状态，不影响同群其他 Topic 正常对话） |
-| `projectRoots` | `string[]` | 受控项目扫描根目录（默认 `["/work/Projects", "/vault/Projects"]`） |
-| `stateFile` | `string` | Topic 与项目/会话绑定持久化文件（默认 `~/.config/agy-telegram/topics.json`） |
-| `autoDeleteFile` | `string` | 定时清理队列持久化文件（默认 `~/.config/agy-telegram/auto_delete.json`） |
-| `autoDeleteChats` | `object` | 按 `<chat_id>` 或 `<chat_id>:<topic_id>` 配置全量消息自动删除秒数，如 `{"-1005968583346:0": 600}` |
+| `projectRoots` | `string[]` | 受控项目扫描根目录（默认 `["~/Projects"]`） |
+| `stateFile` | `string` | Topic 与项目/会话绑定持久化文件（默认 `~/.config/agy-telegram-bot/topics.json`） |
+| `autoDeleteFile` | `string` | 定时清理队列持久化文件（默认 `~/.config/agy-telegram-bot/auto_delete.json`） |
+| `autoDeleteChats` | `object` | 按 `<chat_id>` 或 `<chat_id>:<topic_id>` 配置全量消息自动删除秒数，如 `{"-1001234567890:0": 600}` |
 | `commandAutoDeleteSeconds` | `int` | 与 Bot 的命令/控制面板交互消息自动删除秒数（默认 `1800`，设为 `0` 关闭；正常 AI 对话与授权确认不受影响） |
 | `pollTimeoutSeconds` | `int` | Telegram 长轮询超时时间（5～60 秒，默认 `30`） |
 
@@ -148,7 +139,6 @@ PYTHONPATH=src python3 -B -m agy_telegram --replace
 ## 开发与测试
 
 ```bash
-cd /work/Projects/agy-telegram
 python3 -B -m py_compile src/agy_telegram/*.py src/agy_telegram/*/*.py tests/*.py
 python3 -B -m unittest discover -s tests -v
 ```

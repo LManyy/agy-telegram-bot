@@ -7,10 +7,10 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-DEFAULT_CONFIG_PATH = Path.home() / ".config" / "agy-telegram" / "config.json"
-DEFAULT_STATE_FILE = Path.home() / ".config" / "agy-telegram" / "topics.json"
-DEFAULT_AUTO_DELETE_FILE = Path.home() / ".config" / "agy-telegram" / "auto_delete.json"
-DEFAULT_PROJECT_ROOTS = ["/work/Projects", "/vault/Projects"]
+DEFAULT_CONFIG_PATH = Path.home() / ".config" / "agy-telegram-bot" / "config.json"
+DEFAULT_STATE_FILE = Path.home() / ".config" / "agy-telegram-bot" / "topics.json"
+DEFAULT_AUTO_DELETE_FILE = Path.home() / ".config" / "agy-telegram-bot" / "auto_delete.json"
+DEFAULT_PROJECT_ROOTS = ["~/Projects"]
 
 
 def _normalize_scope_key(raw_key: object) -> str:

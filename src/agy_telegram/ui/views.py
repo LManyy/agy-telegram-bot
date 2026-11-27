@@ -21,7 +21,7 @@ def help_text(command_only: bool = False) -> str:
     if command_only:
         return "\n".join(
             [
-                "### agy-telegram（仅命令交互模式）",
+                "### agy-telegram-bot（仅命令交互模式）",
                 "",
                 "- `/proj` — `[-a] [关键字]` 查看本地项目与会话列表",
                 "- `/status` — 查看当前群组运行模式",
@@ -30,7 +30,7 @@ def help_text(command_only: bool = False) -> str:
         )
     return "\n".join(
         [
-            "### agy-telegram 使用说明",
+            "### agy-telegram-bot 使用说明",
             "",
             "> 💡 点击消息底部的 **📋 主菜单** 可打开交互面板，也可直接发送以下斜杠命令：",
             "",

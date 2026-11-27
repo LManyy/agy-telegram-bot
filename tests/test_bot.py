@@ -1,4 +1,4 @@
-"""agy-telegram Phase 1 & 鉴权/绑定/仅命令群组单元测试。"""
+"""agy-telegram-bot Phase 1 & 鉴权/绑定/仅命令群组单元测试。"""
 
 from __future__ import annotations
 
@@ -223,6 +223,89 @@ class TestBotPhase1(unittest.TestCase):
         sub = bytes([0x0A, len(new_bytes)]) + new_bytes
         blob = bytes([0x0A, len(old_bytes)]) + old_bytes + bytes([0x7A, len(sub)]) + sub
         self.assertEqual(_extract_proto_title(blob), "手动重命名")
+
+    def test_deleted_or_detached_session_blocked_and_resets_acp(self) -> None:
+        from agy_telegram.agy_ro import conversation_exists
+        from agy_telegram.topic_store import TopicBinding
+
+        conv_dir = self.tmp_path / "conversations"
+        conv_dir.mkdir()
+        c1_db = conv_dir / "c1.db"
+        c1_db.write_bytes(b"")
+
+        # 正常存在且归属匹配
+        self.assertTrue(conversation_exists("c1", db_path=self.db_path, project_id="proj-1"))
+        # 归属到其他项目或空项目时应返回 False
+        self.assertFalse(conversation_exists("c1", db_path=self.db_path, project_id="other-proj"))
+
+        # 插入一条脱离项目（project_id=''）的记录，模拟 [No Workspace]
+        conn = sqlite3.connect(self.db_path)
+        conn.execute(
+            "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ("c_detached", "bot开发", 2, "", "[]", "2026-11-27T13:40:00Z", b"", ""),
+        )
+        conn.commit()
+        conn.close()
+        (conv_dir / "c_detached.db").write_bytes(b"")
+        self.assertFalse(conversation_exists("c_detached", db_path=self.db_path, project_id="proj-1"))
+
+        # 删除 c1.db 后，即使 conversation_summaries 仍有残留记录也应返回 False
+        c1_db.unlink()
+        self.assertFalse(conversation_exists("c1", db_path=self.db_path, project_id="proj-1"))
+
+        reset_calls: list[str] = []
+
+        class FakeAcpMgr:
+            def reset_topic(self, topic_key: str) -> None:
+                reset_calls.append(topic_key)
+
+        router = BotRouter(
+            self.config,
+            self.store,
+            acp_manager=FakeAcpMgr(),
+            projects_dir=self.projects_dir,
+            db_path=self.db_path,
+        )
+        self.store.bind(
+            -10099,
+            10,
+            TopicBinding(
+                project_id="proj-1",
+                project_name="agy-cli",
+                project_path=str(self.projects_root / "agy-cli"),
+                conversation_id="c1",
+                session_title="有效会话",
+            ),
+        )
+        reply = router.handle_update(_make_update("2", chat_id=-10099, thread_id=10))
+        self.assertIsNotNone(reply)
+        self.assertIn("已在本地删除", reply.text)
+        self.assertEqual(self.store.get(-10099, 10).conversation_id, "")
+        self.assertEqual(reset_calls, ["-10099:10"])
+
+    def test_reconcile_valid_conversations_by_project(self) -> None:
+        from agy_telegram.topic_store import TopicBinding
+
+        self.store.bind(
+            -10099,
+            30,
+            TopicBinding(
+                project_id="proj-1",
+                project_name="agy-cli",
+                project_path=str(self.projects_root / "agy-cli"),
+                conversation_id="c1",
+                session_title="bot开发",
+            ),
+        )
+        # c1 不在 proj-1 有效会话中（例如已被移至 No Workspace 或已删除 .db）
+        notices = self.store.reconcile_with_notices(
+            valid_project_ids={"proj-1"},
+            valid_conversation_ids={"c1"},
+            valid_conversations_by_project={"proj-1": set()},
+        )
+        self.assertEqual(len(notices), 1)
+        self.assertEqual(notices[0].topic_key, "-10099:30")
+        self.assertEqual(self.store.get(-10099, 30).conversation_id, "")
 
 
 if __name__ == "__main__":

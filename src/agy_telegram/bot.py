@@ -576,12 +576,13 @@ class BotRouter:
                 track_command_delete=False,
             )
 
-        if conversation_exists(binding.conversation_id, db_path=self.db_path) is False:
+        if conversation_exists(
+            binding.conversation_id,
+            db_path=self.db_path,
+            project_id=binding.project_id,
+        ) is False:
             old_desc = binding.session_title or binding.conversation_id[:8]
-            self.store.set_conversation(chat_id, thread_id, "", "")
-            updated = self.store.get(chat_id, thread_id) or TopicBinding(
-                binding.project_id, binding.project_name, binding.project_path
-            )
+            updated = self._invalidate_deleted_session(chat_id, thread_id, binding)
             msg_text, inline_kb = self._build_resume_prompt(
                 chat_id,
                 thread_id,
@@ -888,6 +889,21 @@ class BotRouter:
             self._release_topic(topic_key)
             client.send_message(chat_id, "⚠️ 会话绑定已失效，排队消息未发送。", message_thread_id=thread_id, reply_markup=kb)
             return
+        if conversation_exists(
+            binding.conversation_id,
+            db_path=self.db_path,
+            project_id=binding.project_id,
+        ) is False:
+            old_desc = binding.session_title or binding.conversation_id[:8]
+            self._invalidate_deleted_session(chat_id, thread_id, binding)
+            self._release_topic(topic_key)
+            client.send_message(
+                chat_id,
+                f"⚠️ 当前绑定的会话 `{old_desc}` 已在本地删除，已自动解除会话关联，排队消息未发送。\n请使用 `/resume` 或 `/new` 重新选择会话。",
+                message_thread_id=thread_id,
+                reply_markup=kb,
+            )
+            return
 
         use_acp = self.acp_manager is not None
         acp_runner = (
@@ -1065,7 +1081,7 @@ class BotRouter:
                     remote_path = str(client.get_file(file_id).get("file_path") or "").strip()
                     if not remote_path:
                         raise RuntimeError("未能获取 Telegram 语音路径。")
-                    local_file = Path(binding.project_path) / ".agy-telegram-uploads" / f"{secrets.token_hex(8)}_{safe_name}"
+                    local_file = Path(binding.project_path) / ".agy-telegram-bot-uploads" / f"{secrets.token_hex(8)}_{safe_name}"
                     client.download_file(remote_path, local_file)
                     prompt_text = transcribe_audio_with_agy(
                         local_file,
@@ -1097,7 +1113,7 @@ class BotRouter:
                     remote_path = str(file_meta.get("file_path") or "").strip()
                     if not remote_path:
                         raise RuntimeError(f"未能获取 Telegram {kind_label}路径。")
-                    upload_dir = Path(binding.project_path) / ".agy-telegram-uploads"
+                    upload_dir = Path(binding.project_path) / ".agy-telegram-bot-uploads"
                     local_file = upload_dir / f"{int(time.time())}_{safe_name}"
                     client.download_file(remote_path, local_file)
                     logger.info("已下载%s到本地: topic=%s path=%s", kind_label, topic_key, local_file)
@@ -2038,6 +2054,17 @@ class BotRouter:
             )
 
         return None
+
+    def _invalidate_deleted_session(
+        self, chat_id: int, thread_id: int | None, binding: TopicBinding
+    ) -> TopicBinding:
+        """解除已删除/脱离项目的会话关联，并清理内存中的 ACP 常驻实例。"""
+        self.store.set_conversation(chat_id, thread_id, "", "")
+        if self.acp_manager is not None:
+            self.acp_manager.reset_topic(make_topic_key(chat_id, thread_id))
+        return self.store.get(chat_id, thread_id) or TopicBinding(
+            binding.project_id, binding.project_name, binding.project_path
+        )
 
     def _build_resume_prompt(
         self,

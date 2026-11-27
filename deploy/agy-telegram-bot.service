@@ -1,5 +1,5 @@
 [Unit]
-Description=Antigravity CLI Telegram Bot (agy-telegram)
+Description=Antigravity CLI Telegram Bot (agy-telegram-bot)
 After=network-online.target
 Wants=network-online.target
 

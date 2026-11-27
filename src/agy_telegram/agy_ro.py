@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sqlite3
+import time
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -330,21 +331,49 @@ def list_project_conversations(
     return [c for c in items if c["steps"] > 0]
 
 
-def conversation_exists(conversation_id: str, db_path: Path = DB_PATH) -> bool | None:
-    """只读检查指定会话是否仍存在于本地数据库；无法读取时返回 None。"""
+def conversation_db_exists(conversation_id: str, db_path: Path = DB_PATH) -> bool | None:
+    """检查 conversations/<cid>.db 是否存在；若 conversations 目录不存在则返回 None。"""
+    if not conversation_id:
+        return None
+    conv_dir = db_path.parent / "conversations"
+    if not conv_dir.is_dir():
+        return None
+    return (conv_dir / f"{conversation_id}.db").is_file()
+
+
+def conversation_exists(
+    conversation_id: str,
+    db_path: Path = DB_PATH,
+    project_id: str | None = None,
+) -> bool | None:
+    """只读检查指定会话是否仍存在于本地数据库且归属有效；无法读取时返回 None。"""
     if not conversation_id or not db_path.is_file():
         return None
-    try:
-        uri = f"{db_path.resolve().as_uri()}?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True, timeout=2.0)) as conn:
-            cur = conn.cursor()
-            cur.execute(
-                "SELECT 1 FROM conversation_summaries WHERE conversation_id = ? LIMIT 1",
-                (conversation_id,),
-            )
-            return cur.fetchone() is not None
-    except Exception:
-        return None
+    if conversation_db_exists(conversation_id, db_path=db_path) is False:
+        return False
+    uri = f"{db_path.resolve().as_uri()}?mode=ro"
+    for attempt in range(2):
+        try:
+            with closing(sqlite3.connect(uri, uri=True, timeout=2.0)) as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT project_id FROM conversation_summaries WHERE conversation_id = ? LIMIT 1",
+                    (conversation_id,),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    return False
+                if project_id:
+                    return str(row[0] or "") == project_id
+                return True
+        except sqlite3.OperationalError:
+            if attempt == 0:
+                time.sleep(0.05)
+                continue
+            return None
+        except Exception:
+            return None
+    return None
 
 
 def _clean_user_transcript_text(raw: str) -> str:

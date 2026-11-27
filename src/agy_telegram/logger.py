@@ -1,4 +1,4 @@
-"""agy-telegram 统一日志配置：完整运行日志写入 bot.log，终端仅输出错误与警告。"""
+"""agy-telegram-bot 统一日志配置：完整运行日志写入 bot.log，终端仅输出错误与警告。"""
 
 from __future__ import annotations
 

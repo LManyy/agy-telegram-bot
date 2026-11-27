@@ -1,4 +1,4 @@
-"""agy-telegram 守护进程启动入口。"""
+"""agy-telegram-bot 守护进程启动入口。"""
 
 from __future__ import annotations
 
@@ -45,17 +45,35 @@ def _reconcile_and_notify(
     client: TelegramClient | None = None,
     router: BotRouter | None = None,
 ) -> None:
+    db_path = router.db_path if router is not None else agy_ro.DB_PATH
     projects = agy_ro.load_projects()
-    convs_by_pid, db_err = agy_ro.load_conversations()
+    convs_by_pid, db_err = agy_ro.load_conversations(db_path=db_path)
     valid_pids = set(projects.keys()) if projects else None
-    valid_cids = (
-        {c["id"] for items in convs_by_pid.values() for c in items if c.get("id")}
-        if db_err is None
-        else None
+    valid_cids: set[str] | None = None
+    valid_cids_by_pid: dict[str, set[str]] | None = None
+    if db_err is None:
+        valid_cids = set()
+        valid_cids_by_pid = {}
+        for pid, items in convs_by_pid.items():
+            for c in items:
+                cid = str(c.get("id") or "")
+                if not cid:
+                    continue
+                if agy_ro.conversation_db_exists(cid, db_path=db_path) is False:
+                    continue
+                valid_cids.add(cid)
+                if pid:
+                    valid_cids_by_pid.setdefault(pid, set()).add(cid)
+
+    notices = store.reconcile_with_notices(
+        valid_pids,
+        valid_cids,
+        valid_conversations_by_project=valid_cids_by_pid,
     )
-    notices = store.reconcile_with_notices(valid_pids, valid_cids)
     for notice in notices:
         logger.info("状态校验变更: %s", notice.summary)
+        if router is not None and router.acp_manager is not None:
+            router.acp_manager.reset_topic(notice.topic_key)
         if client is not None and notice.chat_id:
             try:
                 markup = router.build_menu_entry_keyboard() if router is not None else None
@@ -136,7 +154,7 @@ def _terminate_pid(pid: int, timeout: float = 5.0) -> bool:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="agy-telegram 守护进程")
+    parser = argparse.ArgumentParser(description="agy-telegram-bot 守护进程")
     parser.add_argument("--replace", action="store_true", help="若已有实例运行，先优雅中止旧实例再接管启动")
     args = parser.parse_args(argv)
 
@@ -160,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
             time.sleep(0.1)
 
     if not ok:
-        msg = f"已有 agy-telegram 实例正在运行 (PID={existing_pid or '未知'})，已阻止重复启动。"
+        msg = f"已有 agy-telegram-bot 实例正在运行 (PID={existing_pid or '未知'})，已阻止重复启动。"
         logger.error(msg)
         return 1
 
@@ -209,7 +227,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         me = client.get_me()
         username = me.get("username") or me.get("first_name") or "unknown"
-        logger.info("agy-telegram 已启动: @%s (白名单用户: %s)", username, sorted(config.allow_user_ids))
+        logger.info("agy-telegram-bot 已启动: @%s (白名单用户: %s)", username, sorted(config.allow_user_ids))
         try:
             client.set_my_commands(
                 [
@@ -320,7 +338,7 @@ def main(argv: list[str] | None = None) -> int:
         router.wait_workers(timeout=4.0)
         client.close()
         lock.release()
-        logger.info("agy-telegram 已停止。")
+        logger.info("agy-telegram-bot 已停止。")
     return 0
 
 

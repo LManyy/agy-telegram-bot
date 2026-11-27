@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "agy-telegram"
+name = "agy-telegram-bot"
 version = "0.1.0"
 description = "Telegram bridge daemon for Antigravity CLI (agy)"
 readme = "README.md"
@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [project.scripts]
-agy-telegram = "agy_telegram.main:main"
+agy-telegram-bot = "agy_telegram.main:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
