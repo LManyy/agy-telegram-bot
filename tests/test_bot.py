@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -231,57 +232,46 @@ class TestBotPhase1(unittest.TestCase):
         conv_dir = self.tmp_path / "conversations"
         conv_dir.mkdir()
         c1_db = conv_dir / "c1.db"
-        c1_db.write_bytes(b"")
-
-        # 正常存在且归属匹配
-        self.assertTrue(conversation_exists("c1", db_path=self.db_path, project_id="proj-1"))
-        # 归属到其他项目或空项目时应返回 False
-        self.assertFalse(conversation_exists("c1", db_path=self.db_path, project_id="other-proj"))
-
-        # 插入一条脱离项目（project_id=''）的记录，模拟 [No Workspace]
-        conn = sqlite3.connect(self.db_path)
-        conn.execute(
-            "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            ("c_detached", "bot开发", 2, "", "[]", "2026-11-27T13:40:00Z", b"", ""),
-        )
-        conn.commit()
-        conn.close()
-        (conv_dir / "c_detached.db").write_bytes(b"")
-        self.assertFalse(conversation_exists("c_detached", db_path=self.db_path, project_id="proj-1"))
-
-        # 删除 c1.db 后，即使 conversation_summaries 仍有残留记录也应返回 False
-        c1_db.unlink()
-        self.assertFalse(conversation_exists("c1", db_path=self.db_path, project_id="proj-1"))
-
-        reset_calls: list[str] = []
-
-        class FakeAcpMgr:
-            def reset_topic(self, topic_key: str) -> None:
-                reset_calls.append(topic_key)
-
+        acp_manager = Mock()
         router = BotRouter(
-            self.config,
-            self.store,
-            acp_manager=FakeAcpMgr(),
-            projects_dir=self.projects_dir,
-            db_path=self.db_path,
+            self.config, self.store, acp_manager=acp_manager,
+            projects_dir=self.projects_dir, db_path=self.db_path,
         )
-        self.store.bind(
-            -10099,
-            10,
-            TopicBinding(
-                project_id="proj-1",
-                project_name="agy-cli",
-                project_path=str(self.projects_root / "agy-cli"),
-                conversation_id="c1",
-                session_title="有效会话",
-            ),
-        )
-        reply = router.handle_update(_make_update("2", chat_id=-10099, thread_id=10))
-        self.assertIsNotNone(reply)
-        self.assertIn("已在本地删除", reply.text)
-        self.assertEqual(self.store.get(-10099, 10).conversation_id, "")
-        self.assertEqual(reset_calls, ["-10099:10"])
+        client, submit = Mock(), Mock()
+        for state, project_id in (("deleted", "proj-1"), ("empty", ""),
+                                  ("null", None), ("mismatched", "proj-2")):
+            with self.subTest(state=state):
+                c1_db.write_bytes(b"")
+                with sqlite3.connect(self.db_path) as conn:
+                    conn.execute("UPDATE conversation_summaries SET project_id = ? WHERE conversation_id = ?",
+                                 ("proj-1", "c1"))
+                self.assertTrue(conversation_exists("c1", db_path=self.db_path, project_id="proj-1"))
+                if state == "deleted":
+                    c1_db.unlink()
+                else:
+                    with sqlite3.connect(self.db_path) as conn:
+                        conn.execute("UPDATE conversation_summaries SET project_id = ? WHERE conversation_id = ?",
+                                     (project_id, "c1"))
+                self.assertFalse(conversation_exists("c1", db_path=self.db_path, project_id="proj-1"))
+                self.store.bind(-10099, 10, TopicBinding(
+                    project_id="proj-1", project_name="agy-cli",
+                    project_path=str(self.projects_root / "agy-cli"),
+                    conversation_id="c1", session_title="有效会话",
+                ))
+                acp_manager.reset_mock()
+                reply = router.handle_update(_make_update("hello", thread_id=10),
+                                             client=client, spawn_worker=submit)
+                self.assertIsNotNone(reply)
+                self.assertIn("新建会话", reply.text)
+                binding = self.store.get(-10099, 10)
+                self.assertEqual(binding.project_id, "proj-1")
+                self.assertEqual(binding.conversation_id, "")
+                self.assertEqual(binding.session_title, "")
+                acp_manager.reset_topic.assert_called_once_with("-10099:10")
+                acp_manager.get_runner.assert_not_called()
+                submit.assert_not_called()
+                persisted = TopicStore(self.state_file).get(-10099, 10)
+                self.assertEqual(persisted.conversation_id, "")
 
     def test_reconcile_valid_conversations_by_project(self) -> None:
         from agy_telegram.topic_store import TopicBinding
@@ -301,11 +291,17 @@ class TestBotPhase1(unittest.TestCase):
         notices = self.store.reconcile_with_notices(
             valid_project_ids={"proj-1"},
             valid_conversation_ids={"c1"},
-            valid_conversations_by_project={"proj-1": set()},
+            valid_conversations_by_project={"proj-1": set(), "proj-2": {"c1"}},
         )
         self.assertEqual(len(notices), 1)
         self.assertEqual(notices[0].topic_key, "-10099:30")
-        self.assertEqual(self.store.get(-10099, 30).conversation_id, "")
+        binding = TopicStore(self.state_file).get(-10099, 30)
+        self.assertEqual(binding.project_id, "proj-1")
+        self.assertEqual(binding.conversation_id, "")
+        self.assertEqual(binding.session_title, "")
+        self.assertEqual(self.store.reconcile_with_notices(
+            {"proj-1"}, {"c1"}, valid_conversations_by_project={"proj-1": set()},
+        ), [])
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,6 +17,50 @@ class SendLookupResult:
     status: str  # "single" | "multiple" | "empty" | "error"
     files: tuple[Path, ...] = ()
     message: str = ""
+
+
+def safe_read_project_file(
+    project_root: str | Path, target: Path, max_bytes: int = MAX_SEND_FILE_BYTES
+) -> tuple[bool, bytes | str]:
+    """通过同一文件描述符校验并有界读取项目内普通文件，避免检查与读取之间的竞态。"""
+    proj_real = Path(os.path.realpath(project_root))
+    resolved = _is_within_project(target, proj_real)
+    if resolved is None:
+        return False, "出于安全限制，仅允许下载当前绑定项目目录内的文件；如需下载项目外文件，请先让 AI 复制到项目目录内。"
+    fd = None
+    try:
+        fd = os.open(resolved, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return False, "暂不支持直接下载目录或其他非普通文件，请指定具体文件路径。"
+        if info.st_size <= 0:
+            return False, "目标文件为空（0 字节），Telegram 不支持发送空文件。"
+        if info.st_size > max_bytes:
+            return False, f"文件大小超过上传上限（{max_bytes} 字节）。"
+        data = bytearray()
+        while len(data) <= max_bytes:
+            chunk = os.read(fd, min(1024 * 1024, max_bytes + 1 - len(data)))
+            if not chunk:
+                break
+            data.extend(chunk)
+        if len(data) > max_bytes:
+            return False, f"文件大小超过上传上限（{max_bytes} 字节）。"
+        if not data:
+            return False, "目标文件为空（0 字节），Telegram 不支持发送空文件。"
+        return True, bytes(data)
+    except OSError as exc:
+        return False, f"无法读取文件：{exc}"
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def validate_send_file(
+    project_root: str | Path, target: Path, max_bytes: int = MAX_SEND_FILE_BYTES
+) -> tuple[bool, str]:
+    """校验待发送文件位于项目目录内且大小符合上传限制。"""
+    ok, result = safe_read_project_file(project_root, target, max_bytes)
+    return ok, "" if ok else str(result)
 
 
 def _is_within_project(candidate: Path, proj_real: Path) -> Path | None:

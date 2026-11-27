@@ -332,9 +332,7 @@ def list_project_conversations(
 
 
 def conversation_db_exists(conversation_id: str, db_path: Path = DB_PATH) -> bool | None:
-    """检查 conversations/<cid>.db 是否存在；若 conversations 目录不存在则返回 None。"""
-    if not conversation_id:
-        return None
+    """只读检查会话数据库文件；会话目录不存在时返回 None，兼容测试环境。"""
     conv_dir = db_path.parent / "conversations"
     if not conv_dir.is_dir():
         return None
@@ -347,10 +345,10 @@ def conversation_exists(
     project_id: str | None = None,
 ) -> bool | None:
     """只读检查指定会话是否仍存在于本地数据库且归属有效；无法读取时返回 None。"""
-    if not conversation_id or not db_path.is_file():
-        return None
     if conversation_db_exists(conversation_id, db_path=db_path) is False:
         return False
+    if not conversation_id or not db_path.is_file():
+        return None
     uri = f"{db_path.resolve().as_uri()}?mode=ro"
     for attempt in range(2):
         try:

@@ -48,7 +48,7 @@ def _reconcile_and_notify(
     db_path = router.db_path if router is not None else agy_ro.DB_PATH
     projects = agy_ro.load_projects()
     convs_by_pid, db_err = agy_ro.load_conversations(db_path=db_path)
-    valid_pids = set(projects.keys()) if projects else None
+    valid_pids = set(projects.keys()) if (projects or agy_ro.PROJECTS_DIR.is_dir()) else None
     valid_cids: set[str] | None = None
     valid_cids_by_pid: dict[str, set[str]] | None = None
     if db_err is None:

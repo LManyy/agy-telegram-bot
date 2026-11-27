@@ -455,7 +455,7 @@ class StreamMessageWriter:
                                 reply_markup=markup,
                                 use_html=True,
                             )
-                            mid = sent.get("message_id")
+                            mid = sent.get("message_id") if isinstance(sent, dict) else None
                             if isinstance(mid, int):
                                 self._msg_ids[idx] = mid
                             else:
@@ -479,7 +479,7 @@ class StreamMessageWriter:
                         reply_markup=markup,
                         use_html=True,
                     )
-                    mid = sent.get("message_id")
+                    mid = sent.get("message_id") if isinstance(sent, dict) else None
                     if isinstance(mid, int):
                         self._msg_ids.append(mid)
                     else:
@@ -513,11 +513,13 @@ class StreamMessageWriter:
                     reply_markup=reply_markup,
                     use_html=True,
                 )
-                mid = sent.get("message_id")
+                mid = sent.get("message_id") if isinstance(sent, dict) else None
                 if isinstance(mid, int):
                     self._msg_ids.append(mid)
                     self._last_chunks.append(first_page_text)
                     self._last_modes.append((True, dict(reply_markup) if reply_markup is not None else None))
+                else:
+                    raise RuntimeError("Telegram send_one 未返回 message_id")
                 return
 
             first_mid = self._msg_ids[0]
@@ -543,9 +545,11 @@ class StreamMessageWriter:
                         reply_markup=reply_markup,
                         use_html=True,
                     )
-                    mid = sent.get("message_id")
+                    mid = sent.get("message_id") if isinstance(sent, dict) else None
                     if isinstance(mid, int):
                         self._msg_ids[0] = mid
+                    else:
+                        raise RuntimeError("Telegram send_one 未返回 message_id")
                 else:
                     raise
             while len(self._msg_ids) > 1:

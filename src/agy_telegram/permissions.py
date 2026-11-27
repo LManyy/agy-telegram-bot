@@ -122,7 +122,7 @@ def _extract_cmd_text(params: dict[str, Any]) -> str:
             for k in ("CommandLine", "commandLine", "command_line", "command", "cmd"):
                 val = src.get(k)
                 if isinstance(val, str) and val.strip():
-                    return val.strip()
+                    return val if "\n" in val or "\r" in val else val.strip()
     return ""
 
 
@@ -169,7 +169,7 @@ def is_settings_allowed_permission(
         r_kind, r_pat = m.group(1).lower(), m.group(2).strip()
         if r_kind == "command" and (kind == "execute" or name in ("run_command", "execute")) and cmd_text:
             # 含 shell 链接或管道符号时不命中简单前缀规则，防止注入拼接绕过
-            if any(op in cmd_text for op in ("&&", "||", ";", "|", "`", "$(")):
+            if any(op in cmd_text for op in ("&&", "||", ";", "|", "`", "$(", "\n", "\r", "&", ">", "<")):
                 continue
             if cmd_text == r_pat or cmd_text.startswith(r_pat + " "):
                 return True
@@ -199,8 +199,6 @@ def is_settings_allowed_permission(
             req_server = str(raw_in.get("ServerName") or raw_in.get("serverName") or "").lower()
             req_tool = str(raw_in.get("ToolName") or raw_in.get("toolName") or "").lower()
             if name == "call_mcp_tool" and req_server == server and (not tool_name or req_tool == tool_name):
-                return True
-            if tool_name and name == tool_name:
                 return True
     return False
 

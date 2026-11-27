@@ -1,5 +1,6 @@
 """高危路径回归测试。"""
 import io
+import json
 import httpx
 import sys
 import tempfile
@@ -190,6 +191,73 @@ class HighRiskTests(unittest.TestCase):
             with self.subTest(extra=extra):
                 self.assertFalse(_is_project_rw_permission({"toolCall": tool}, "/tmp"))
         self.assertTrue(_is_project_rw_permission({"toolCall": {"kind": "read", "name": "read_file", "locations": [{"path": "/tmp/file"}]}}, "/tmp"))
+
+    def test_permissions_block_newline_ampersand_and_cross_server_mcp(self):
+        from agy_telegram.permissions import is_settings_allowed_permission
+
+        for source in ("rawInput", "args"):
+            for command in ("git status", "git status --short", "git status\npwd",
+                            "git status\rwhoami", "git status & whoami", "git status &",
+                            "git status\n", "\ngit status"):
+                with self.subTest(source=source, command=command):
+                    params = {"toolCall": {"kind": "execute", "name": "run_command",
+                                           source: {"command": command}}}
+                    self.assertEqual(is_settings_allowed_permission(params, ["command(git status)"]),
+                                     command in ("git status", "git status --short"))
+        for server_key, tool_key in (("ServerName", "ToolName"), ("serverName", "toolName")):
+            for server, tool, allowed in (("trusted", "search", True),
+                                          ("other", "search", False),
+                                          ("", "search", False),
+                                          ("trusted", "write", False)):
+                with self.subTest(server_key=server_key, server=server, tool=tool):
+                    params = {"toolCall": {"name": "call_mcp_tool", "rawInput": {
+                        server_key: server, tool_key: tool,
+                    }}}
+                    self.assertEqual(is_settings_allowed_permission(params, ["mcp(trusted/search)"]), allowed)
+
+    def test_auto_delete_load_corrupt_item_and_save_error_resilience(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_file = Path(tmp) / "delete.json"
+            valid = [{"chat_id": 1, "message_id": mid, "delete_at": 0} for mid in (1, 2)]
+            corrupt_items = [None, {}, {"chat_id": "bad", "message_id": 3, "delete_at": 0},
+                             {"chat_id": 1, "message_id": 3, "delete_at": "bad"},
+                             {"chat_id": 1, "message_id": 3, "delete_at": "inf"}]
+            for corrupt in corrupt_items:
+                with self.subTest(corrupt=corrupt):
+                    state_file.write_text(json.dumps([valid[0], corrupt, valid[1]]), encoding="utf-8")
+                    manager = AutoDeleteManager(state_file, {}, check_interval=0.01)
+                    self.assertEqual(manager._items, {"1:1": valid[0], "1:2": valid[1]})
+
+            # 启动时让消息尚未到期，保证保存异常发生在后台线程中。
+            retried = threading.Event()
+            original_save = manager._save_locked
+            attempts = []
+
+            def save():
+                attempts.append(threading.current_thread())
+                if len(attempts) == 1:
+                    raise OSError("disk unavailable")
+                original_save()
+                retried.set()
+
+            deleter = Mock(delete_message=Mock(return_value=True))
+            try:
+                with patch.object(manager, "_save_locked", side_effect=save):
+                    with patch("agy_telegram.auto_delete.time.time", return_value=-1):
+                        manager.start(deleter)
+                    self.assertTrue(retried.wait(2))
+                    self.assertTrue(manager._thread.is_alive())
+                    self.assertGreaterEqual(len(attempts), 2)
+                    self.assertTrue(all(thread is manager._thread for thread in attempts))
+                    with manager._lock:
+                        self.assertEqual(manager._items, {})
+                        self.assertEqual(manager._in_flight, set())
+                        self.assertFalse(manager._dirty)
+                    self.assertEqual(json.loads(state_file.read_text(encoding="utf-8")), [])
+                    self.assertEqual([call.args for call in deleter.delete_message.call_args_list],
+                                     [(1, 1), (1, 2)])
+            finally:
+                manager.stop()
 
     def test_missing_db_preserves_binding(self):
         with tempfile.TemporaryDirectory() as tmp:

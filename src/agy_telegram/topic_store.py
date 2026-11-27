@@ -239,7 +239,7 @@ class TopicStore:
         check_project_paths: bool = True,
         valid_conversations_by_project: dict[str, set[str]] | None = None,
     ) -> list[ReconcileNotice]:
-        """校验本地项目与会话是否仍存在，自动清理失效绑定并返回通知事件。"""
+        """校验项目与会话，优先按项目归属巡检会话，清理失效绑定并返回通知。"""
         notices: list[ReconcileNotice] = []
         with self._lock:
             changed = False
@@ -271,9 +271,9 @@ class TopicStore:
                 conv_invalid = False
                 if b.conversation_id:
                     if valid_conversations_by_project is not None:
-                        proj_cids = valid_conversations_by_project.get(b.project_id, set())
-                        if b.conversation_id not in proj_cids:
-                            conv_invalid = True
+                        conv_invalid = b.conversation_id not in valid_conversations_by_project.get(
+                            b.project_id, set()
+                        )
                     elif valid_conversation_ids is not None and b.conversation_id not in valid_conversation_ids:
                         conv_invalid = True
 

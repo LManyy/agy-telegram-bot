@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 import time
@@ -36,6 +37,7 @@ class AutoDeleteManager:
         # key: "chat_id:message_id" -> {"chat_id": int, "message_id": int, "delete_at": float}
         self._in_flight: set[str] = set()
         self._items: dict[str, dict] = {}
+        self._dirty = False
         self._load()
 
     def _load(self) -> None:
@@ -47,18 +49,26 @@ class AutoDeleteManager:
             if not isinstance(raw, list):
                 return
             for item in raw:
-                if not isinstance(item, dict):
+                try:
+                    if not isinstance(item, dict):
+                        raise ValueError("记录必须为对象")
+                    cid = item["chat_id"]
+                    mid = item["message_id"]
+                    if type(cid) is not int or type(mid) is not int:
+                        raise ValueError("chat_id 和 message_id 必须为整数")
+                    delete_at = float(item["delete_at"])
+                    if not math.isfinite(delete_at):
+                        raise ValueError("delete_at 必须为有限浮点数")
+                except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                    logger.warning("跳过损坏的自动删除记录: %s", exc)
                     continue
-                cid = int(item["chat_id"])
-                mid = int(item["message_id"])
-                delete_at = float(item["delete_at"])
                 self._items[f"{cid}:{mid}"] = {
                     "chat_id": cid,
                     "message_id": mid,
                     "delete_at": delete_at,
                 }
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("加载自动删除队列失败: %s", exc)
 
     def _save_locked(self) -> None:
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
@@ -68,6 +78,7 @@ class AutoDeleteManager:
             json.dump(ordered, fp, ensure_ascii=False, indent=2)
             fp.write("\n")
         os.replace(tmp_path, self.state_file)
+        self._dirty = False
 
     def _resolve_ttl(self, chat_id: int, thread_id: int | None = None) -> int:
         topic_key = f"{chat_id}:{thread_id if thread_id is not None else 0}"
@@ -136,9 +147,6 @@ class AutoDeleteManager:
             ]
             self._in_flight.update(k for k, _ in due)
 
-        if not due:
-            return 0
-
         removed_keys: list[str] = []
         for key, item in due:
             try:
@@ -153,13 +161,16 @@ class AutoDeleteManager:
                 with self._lock:
                     if key in removed_keys:
                         self._items.pop(key, None)
+                        self._dirty = True
                     self._in_flight.discard(key)
 
-        if removed_keys:
-            with self._lock:
-                for key in removed_keys:
-                    self._items.pop(key, None)
-                self._save_locked()
+        with self._lock:
+            if self._dirty:
+                try:
+                    self._save_locked()
+                except Exception as exc:
+                    # 保留未保存标记，即使没有到期消息，下次巡检也继续保存
+                    logger.warning("保存自动删除队列失败: %s", exc)
         return len(removed_keys)
 
     def untrack_many(self, chat_id: int, message_ids: list[int]) -> None:
@@ -182,7 +193,10 @@ class AutoDeleteManager:
 
         def _loop() -> None:
             while not self._stop_event.wait(self.check_interval):
-                self.flush_due(deleter)
+                try:
+                    self.flush_due(deleter)
+                except Exception as exc:
+                    logger.warning("自动删除后台巡检失败: %s", exc)
 
         self._stop_event.clear()
         self._thread = threading.Thread(target=_loop, daemon=True)

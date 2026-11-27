@@ -35,7 +35,7 @@ from .auto_delete import AutoDeleteManager, TopicMessageTracker
 from .commands.btw import run_btw_question
 from .commands.diff import run_git_diff_raw, run_git_diff_summary
 from .commands.extras import list_agents_summary, list_mcp_summary, list_skills_summary
-from .commands.send_file import lookup_project_files, validate_project_file
+from .commands.send_file import lookup_project_files, safe_read_project_file
 from .commands.session_ops import rename_topic_session, run_compact_via_acp, run_pty_session_command
 from .reports.pty_runner import PersistentTuiSession, run_agy_tui_report
 from .reports import quota_parser
@@ -179,6 +179,7 @@ class BotRouter:
         self._send_file_tokens: dict[str, tuple[str, Path]] = {}
         self._queue_lock = threading.Lock()
         self._active_topics: set[str] = set()
+        self._topic_cancellations: dict[str, threading.Event] = {}
         self._active_lock = threading.Lock()
         self._closing = False
         self._report_tui = PersistentTuiSession(agy_bin="agy", cwd="/tmp" if os.path.isdir("/tmp") else ".")
@@ -203,6 +204,7 @@ class BotRouter:
             items = list(self._pending_perms.values())
             self._pending_perms.clear()
         for item in items:
+            item.decision = "deny"
             item.selected_outcome = {"outcome": {"outcome": "cancelled"}}
             item.event.set()
         self._report_tui.close()
@@ -212,10 +214,19 @@ class BotRouter:
             matched = [k for k, v in self._pending_perms.items() if v.topic_key == topic_key]
             items = [self._pending_perms.pop(k) for k in matched]
         for item in items:
+            item.decision = "deny"
             item.selected_outcome = {"outcome": {"outcome": "cancelled"}}
             item.event.set()
 
+    def _cancel_topic_preprocessing(self, topic_key: str) -> bool:
+        with self._active_lock:
+            cancelled = self._topic_cancellations.get(topic_key)
+            if cancelled is not None:
+                cancelled.set()
+            return topic_key in self._active_topics
+
     def _reset_topic_runtime(self, topic_key: str) -> None:
+        self._cancel_topic_preprocessing(topic_key)
         self._clear_topic_queue(topic_key)
         self._cancel_pending_perms(topic_key)
         with self._perm_lock:
@@ -460,6 +471,7 @@ class BotRouter:
             return BotReply(chat_id, thread_id, reply, reply_markup=kb)
 
         if cmd == "/clear":
+            self._cancel_pending_perms(make_topic_key(chat_id, thread_id))
             deleted_count = self._clear_topic_messages(chat_id, thread_id, client)
             return BotReply(
                 chat_id,
@@ -509,9 +521,10 @@ class BotRouter:
 
         if cmd == "/stop":
             topic_key = make_topic_key(chat_id, thread_id)
+            preprocessing = self._cancel_topic_preprocessing(topic_key)
             self._clear_topic_queue(topic_key)
             self._cancel_pending_perms(topic_key)
-            stopped = self.runner_manager.cancel_topic(topic_key)
+            stopped = self.runner_manager.cancel_topic(topic_key) or preprocessing
             if self.acp_manager is not None:
                 stopped = self.acp_manager.cancel_topic(topic_key) or stopped
             if stopped:
@@ -664,11 +677,13 @@ class BotRouter:
             if self._closing or topic_key in self._active_topics:
                 return False
             self._active_topics.add(topic_key)
+            self._topic_cancellations[topic_key] = threading.Event()
             return True
 
     def _release_topic(self, topic_key: str) -> None:
         with self._active_lock:
             self._active_topics.discard(topic_key)
+            self._topic_cancellations.pop(topic_key, None)
 
     def _is_topic_busy(self, topic_key: str, binding: TopicBinding | None) -> bool:
         with self._active_lock:
@@ -707,9 +722,9 @@ class BotRouter:
         fpath: Path,
         client: TelegramClient,
     ) -> tuple[bool, str]:
-        ok, err = validate_project_file(project_path, fpath)
+        ok, data = safe_read_project_file(project_path, fpath)
         if not ok:
-            return False, err
+            return False, str(data)
         try:
             rel = fpath.relative_to(Path(os.path.realpath(project_path))).as_posix()
         except ValueError:
@@ -718,7 +733,7 @@ class BotRouter:
             client.send_document(
                 chat_id,
                 fpath.name,
-                fpath.read_bytes(),
+                data,
                 caption=f"📥 `{rel}`",
                 message_thread_id=thread_id,
             )
@@ -877,6 +892,8 @@ class BotRouter:
             with self._queue_lock:
                 self._queued_prompts.setdefault(topic_key, []).insert(0, payload)
             return
+        with self._active_lock:
+            cancellation = self._topic_cancellations[topic_key]
         chat_id = int(payload["chat_id"])
         thread_id = payload["thread_id"]
         stripped = str(payload.get("stripped") or "")
@@ -914,6 +931,16 @@ class BotRouter:
             else None
         )
         runner = self.runner_manager.get_runner(topic_key, binding.project_id, binding.project_path)
+
+        def _upload_path(safe_name: str) -> Path:
+            project_real = Path(os.path.realpath(binding.project_path))
+            upload_dir = Path(binding.project_path) / ".agy-telegram-bot-uploads"
+            local_file = upload_dir / f"{int(time.time())}_{secrets.token_hex(3)}_{safe_name}"
+            for candidate in (upload_dir, local_file):
+                resolved = Path(os.path.realpath(candidate))
+                if project_real not in resolved.parents:
+                    raise RuntimeError("媒体保存路径超出当前项目目录，已拒绝下载。")
+            return local_file
 
         def _worker() -> None:
             writer = StreamMessageWriter(client, chat_id, thread_id)
@@ -1081,13 +1108,19 @@ class BotRouter:
                     remote_path = str(client.get_file(file_id).get("file_path") or "").strip()
                     if not remote_path:
                         raise RuntimeError("未能获取 Telegram 语音路径。")
-                    local_file = Path(binding.project_path) / ".agy-telegram-bot-uploads" / f"{secrets.token_hex(8)}_{safe_name}"
+                    local_file = _upload_path(safe_name)
                     client.download_file(remote_path, local_file)
+                    if cancellation.is_set():
+                        writer.update("(已中断)", final=True, reply_markup=kb)
+                        return
                     prompt_text = transcribe_audio_with_agy(
                         local_file,
                         cwd=binding.project_path,
                         project_id=binding.project_id,
                     )
+                    if cancellation.is_set():
+                        writer.update("(已中断)", final=True, reply_markup=kb)
+                        return
                     if not prompt_text:
                         writer.update("未识别到语音内容，请重试。", final=True, reply_markup=kb)
                         return
@@ -1113,8 +1146,7 @@ class BotRouter:
                     remote_path = str(file_meta.get("file_path") or "").strip()
                     if not remote_path:
                         raise RuntimeError(f"未能获取 Telegram {kind_label}路径。")
-                    upload_dir = Path(binding.project_path) / ".agy-telegram-bot-uploads"
-                    local_file = upload_dir / f"{int(time.time())}_{safe_name}"
+                    local_file = _upload_path(safe_name)
                     client.download_file(remote_path, local_file)
                     logger.info("已下载%s到本地: topic=%s path=%s", kind_label, topic_key, local_file)
                     if is_img and use_acp:
@@ -1133,6 +1165,9 @@ class BotRouter:
                             f"{user_ask}\n\n"
                             f"[用户发送了{kind_label}，已保存至本地路径: {local_file}，请使用 read_file 工具查看内容]"
                         )
+                if cancellation.is_set():
+                    writer.update("(已中断)", final=True, reply_markup=kb)
+                    return
                 writer.update("⏳ 思考中...", final=True)
                 hb_thread.start()
                 if use_acp and acp_runner is not None:
@@ -1868,6 +1903,7 @@ class BotRouter:
             elif action == "manage":
                 menu_reply_text, menu_reply_kb = build_manage_view()
             elif action == "clear":
+                self._cancel_pending_perms(make_topic_key(chat_id, thread_id))
                 deleted_count = self._clear_topic_messages(chat_id, thread_id, client, keep_message_id=message_id)
                 menu_reply_text = f"🧹 已清理本 Topic 的历史聊天记录（共 {deleted_count} 条；项目与会话绑定已保留）。"
             elif action == "resume":
@@ -1889,9 +1925,10 @@ class BotRouter:
                 menu_reply_text = self._unbind_topic(chat_id, thread_id)
             elif action == "stop":
                 topic_key = make_topic_key(chat_id, thread_id)
+                preprocessing = self._cancel_topic_preprocessing(topic_key)
                 self._clear_topic_queue(topic_key)
                 self._cancel_pending_perms(topic_key)
-                stopped = self.runner_manager.cancel_topic(topic_key)
+                stopped = self.runner_manager.cancel_topic(topic_key) or preprocessing
                 if self.acp_manager is not None:
                     stopped = self.acp_manager.cancel_topic(topic_key) or stopped
                 if stopped:
@@ -2026,6 +2063,12 @@ class BotRouter:
             return BotReply(chat_id, thread_id, text, reply_markup=inline_kb)
 
         if data.startswith("sc:"):
+            if self._is_topic_busy(make_topic_key(chat_id, thread_id), binding):
+                text = "当前会话正在执行中，请等待完成或使用 `/stop` 停止后再切换会话。"
+                if client is not None and isinstance(message_id, int):
+                    client.edit_message_text(chat_id, message_id, text, reply_markup=self.build_menu_entry_keyboard())
+                    return None
+                return BotReply(chat_id, thread_id, text, reply_markup=self._default_keyboard(chat_id))
             cid = data.split(":", 1)[1].strip()
             owner = self.store.find_conversation_owner(cid, exclude_chat_id=chat_id, exclude_thread_id=thread_id)
             if owner is not None:
