@@ -1,0 +1,21 @@
+{
+  "botToken": "YOUR_TELEGRAM_BOT_TOKEN",
+  "allowUserIds": [123456789],
+  "allowedChatIds": [-1005968583346],
+  "commandOnlyChatIds": [
+    "-1005968583346:0",
+    "-1005968583346:1"
+  ],
+  "projectRoots": [
+    "/work/Projects",
+    "/vault/Projects"
+  ],
+  "stateFile": "~/.config/agy-telegram/topics.json",
+  "autoDeleteFile": "~/.config/agy-telegram/auto_delete.json",
+  "autoDeleteChats": {
+    "-1005968583346:0": 600,
+    "-1005968583346:1": 600
+  },
+  "commandAutoDeleteSeconds": 600,
+  "pollTimeoutSeconds": 30
+}

@@ -1,0 +1,18 @@
+[Unit]
+Description=Antigravity CLI Telegram Bot (agy-telegram)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=__BOT_DIR__
+Environment=PYTHONPATH=__BOT_DIR__/src
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=__PYTHON_BIN__ -B -m agy_telegram --replace
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
